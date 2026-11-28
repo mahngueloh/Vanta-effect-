@@ -1296,13 +1296,15 @@ async function connect() {
                                     await new Promise(r => setTimeout(r, 1500 + Math.random() * 2500))
                                     const pool = STATUS_EMOJIS.length ? STATUS_EMOJIS : ['❤️']
                                     const e = pool[Math.floor(Math.random() * pool.length)]
-                                    await sockInstance.sendMessage(poster, { react: { text: e, key } })
+                                    // Same call as the proven script: react INSIDE status@broadcast with the
+                                    // original message key, and only the poster in statusJidList.
+                                    await sockInstance.sendMessage('status@broadcast', { react: { text: e, key: msg.key } }, { statusJidList: [msg.key.participant || poster] })
                                     console.log('[status] reacted', e, 'to', poster)
                                 } catch (e1) {
                                     console.error('[status] react failed:', e1.message)
                                     try {
                                         const pool = STATUS_EMOJIS.length ? STATUS_EMOJIS : ['❤️']
-                                        await sockInstance.sendMessage('status@broadcast', { react: { text: pool[Math.floor(Math.random() * pool.length)], key } }, { statusJidList: [poster, me, mePn].filter(Boolean) })
+                                        await sockInstance.sendMessage(poster, { react: { text: pool[Math.floor(Math.random() * pool.length)], key } })
                                     } catch (e2) { console.error('[status] react fallback failed:', e2.message) }
                                 }
                             }
