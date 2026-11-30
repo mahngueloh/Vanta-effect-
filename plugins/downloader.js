@@ -344,7 +344,7 @@ async function nexrayExtraAudio(yt, q) {
                 const link = res.download_url || res.downloadUrl || res.url || res.link || res.audio || nx.pickUrl(r.json)
                 if (link && !/open\.spotify\.com/.test(link)) buf = await withRetry(() => toBuffer(link, { label: 'Nexray ' + name, timeoutMs: 120_000 }), 2)
             }
-            if (!buf) { console.error(`[downloader] play fallback ${name}: no link`); continue }
+            if (!buf) { console.error(`[downloader] play fallback ${name}: no link — reply: ${JSON.stringify(r.json || r.raw || '').slice(0, 220)}`); continue }
             if (isVideo || !looksLikeAudio(buf)) {
                 if (validateMedia(buf, 'video') && !looksLikeAudio(buf)) buf = await convertVideoBufferToAudio(buf)
                 else if (!looksLikeAudio(buf)) { console.error(`[downloader] play fallback ${name}: not audio`); continue }
@@ -778,12 +778,21 @@ async function ytdlpDownload(url, audioOnly, _retrying = false, clientIdx = 0) {
     try {
         await new Promise((resolve, reject) => {
             exec(
-                `yt-dlp ${fmtArg} --js-runtimes node --no-playlist --retries 3 --extractor-args "youtube:player_client=${client}" ${cookiesArg} --sleep-requests 1 --limit-rate 3M -o "${tmp}.%(ext)s" --no-warnings "${url}"`,
+                `yt-dlp ${fmtArg} ${global.__noJsRuntimes ? '' : '--js-runtimes node'} --no-playlist --retries 3 --extractor-args "youtube:player_client=${client}" ${cookiesArg} --sleep-requests 1 --limit-rate 3M -o "${tmp}.%(ext)s" --no-warnings "${url}"`,
                 ytdlpExecOpts({ maxBuffer: 200 * 1024 * 1024, timeout: 150_000 }),
-                (err, _, stderr) => { console.log('[ytdlp]', client, ((Date.now()-_t0)/1000).toFixed(1)+'s', err ? 'FAIL' : 'ok', String(stderr||'').split('\n').filter(l=>/WARNING|ERROR/.test(l)).slice(0,4).join(' | ').slice(0,400)); return err ? reject(new Error((stderr || err.message).split('\n')[0])) : resolve() }
+                (err, _, stderr) => {
+                    const lines = String(stderr || err?.message || '').split('\n').map(l => l.trim()).filter(Boolean)
+                    console.log('[ytdlp]', client, ((Date.now()-_t0)/1000).toFixed(1)+'s', err ? 'FAIL' : 'ok', lines.filter(l => /warning|error/i.test(l)).slice(-3).join(' | ').slice(0, 400))
+                    return err ? reject(new Error(lines.filter(l => /error/i.test(l)).slice(-1)[0] || lines.slice(-1)[0] || err.message || 'yt-dlp failed')) : resolve()
+                }
             )
         })
     } catch (e) {
+        // Older yt-dlp builds don't know --js-runtimes: drop it and retry once.
+        if (!global.__noJsRuntimes && /no such option|unrecognized arguments|js-runtimes/i.test(e.message)) {
+            global.__noJsRuntimes = true
+            return ytdlpDownload(url, audioOnly, _retrying, clientIdx)
+        }
         // "Sign in to confirm you're not a bot" — try the next player
         // client spoof before giving up, since which one YouTube accepts
         // varies by video/IP and changes over time.
