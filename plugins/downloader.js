@@ -323,6 +323,40 @@ async function nexraySpotify(input) {
 }
 
 
+
+// ── SoundCloud fallback (does not touch YouTube, so it is not bot-blocked on hosting IPs) ──
+async function soundcloudAudio(query) {
+    const nx = require('../lib/nexray')
+    const q = String(query || '').replace(/["`$\\]/g, ' ').trim()
+    if (!q) return null
+    // 1. Nexray: search → first track → download
+    try {
+        const sr = await nx.call('/search/soundcloud', { params: { q }, timeout: 30_000 })
+        const arr = sr.type === 'json' ? (sr.json?.result || sr.json?.data || []) : []
+        const first = Array.isArray(arr) ? arr.find(x => x?.url || x?.link) : null
+        const link = first?.url || first?.link
+        if (link) {
+            const dr = await nx.call('/downloader/soundcloud', { params: { url: link }, timeout: 75_000 })
+            let buf = null
+            if (dr.type === 'binary') buf = dr.buf
+            else if (dr.type === 'json' && dr.json?.status !== false) {
+                const res = dr.json?.result || {}
+                const dlu = res.download_url || res.downloadUrl || res.url || res.audio || res.link || nx.pickUrl(dr.json)
+                if (dlu) buf = await withRetry(() => toBuffer(dlu, { label: 'Nexray soundcloud', timeoutMs: 120_000 }), 2)
+            } else console.error('[downloader] soundcloud dl reply:', JSON.stringify(dr.json || dr.raw || '').slice(0, 200))
+            if (buf && looksLikeAudio(buf)) { console.log('[downloader] SoundCloud (Nexray) OK'); return buf }
+        } else console.error('[downloader] soundcloud search: no results', JSON.stringify(sr.json || sr.raw || '').slice(0, 160))
+    } catch (e) { console.error('[downloader] soundcloud (nexray) failed:', e.message) }
+    // 2. yt-dlp straight from SoundCloud search
+    try {
+        if (await hasYtdlp()) {
+            const buf = await ytdlpDownload(`scsearch1:${q}`, true)
+            if (buf && buf.length > 20_000) { console.log('[downloader] SoundCloud (yt-dlp) OK'); return buf }
+        }
+    } catch (e) { console.error('[downloader] soundcloud (yt-dlp) failed:', String(e.message).slice(0, 160)) }
+    return null
+}
+
 // ── Extra Nexray audio sources for .play (tried in order after the main path) ──
 // Each tries one endpoint; returns an audio Buffer or null. All errors are logged.
 async function nexrayExtraAudio(yt, q) {
@@ -1767,6 +1801,16 @@ async function downloadMedia(sock, from, cmd, q, msg) {
                 return
             }
         } catch (e) { console.error('[downloader] nexray extra audio failed:', e.message) }
+
+        // ── FALLBACK 1c: SoundCloud (works even when YouTube blocks this host) ──
+        try {
+            const sc = await soundcloudAudio(yt.title && !/^https?:/.test(yt.title) ? yt.title : q)
+            if (sc) {
+                await sendAudioFile(sock, from, sc, yt.title && !/^https?:/.test(yt.title) ? yt.title : q, msg)
+                await fmt.done(sock, msg)
+                return
+            }
+        } catch (e) { console.error('[downloader] soundcloud fallback failed:', e.message) }
 
         // ── FALLBACK 2: JioSaavn (best for music — real HQ MP3 links) ─────
         const saavn = await saavnSearch(q)
