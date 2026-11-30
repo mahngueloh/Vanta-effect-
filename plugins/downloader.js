@@ -718,26 +718,26 @@ async function hasYtdlp() {
 }
 
 async function ensureYtdlp() {
-    hasYtdlp().catch(() => {})
+    try {
+        const ok = await hasYtdlp()
+        if (!ok) return
+        const ver = await new Promise(r => exec('yt-dlp --version', ytdlpExecOpts(), (e, out) => r(String(out || '').trim())))
+        console.log('[ytdlp] installed version:', ver || 'unknown')
+        // --js-runtimes (needed for YouTube today) arrived in 2025.11.x; older builds fail with "page needs to be reloaded".
+        if (!ver || ver < '2025.11.12') { _ytdlpUpgradeAttempted = false; if (await upgradeYtdlp()) { const v2 = await new Promise(r => exec('yt-dlp --version', ytdlpExecOpts(), (e, out) => r(String(out || '').trim()))); console.log('[ytdlp] now version:', v2); global.__noJsRuntimes = false } }
+    } catch (e) { console.log('[ytdlp] freshness check failed:', e.message) }
 }
 
 async function upgradeYtdlp() {
     if (_ytdlpUpgradeAttempted) return false
     _ytdlpUpgradeAttempted = true
-    console.log('⚙️   yt-dlp got a 403 from YouTube — this almost always means the installed build is stale (YouTube changes its extraction scheme often). Attempting a one-time upgrade...')
+    console.log('⚙️   yt-dlp looks outdated for YouTube (stale build) — upgrading to the latest release (one time)...')
     const methods = [
-        `pip3 install -q --user --upgrade yt-dlp --break-system-packages 2>/dev/null || pip3 install -q --user --upgrade yt-dlp`,
-        `pip install -q --user --upgrade yt-dlp --break-system-packages 2>/dev/null || pip install -q --user --upgrade yt-dlp`,
-        [
-            `curl -sL https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp`,
-            `-o "${YTDLP_BIN}"`,
-            `&& chmod a+rx "${YTDLP_BIN}"`,
-        ].join(' '),
-        [
-            `wget -qO "${YTDLP_BIN}"`,
-            `https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp`,
-            `&& chmod a+rx "${YTDLP_BIN}"`,
-        ].join(' '),
+        // Standalone release first — newest build (bundles the YouTube JS-challenge solver)
+        [`curl -sL --fail https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp`, `-o "${YTDLP_BIN}"`, `&& chmod a+rx "${YTDLP_BIN}"`].join(' '),
+        [`wget -qO "${YTDLP_BIN}"`, `https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp`, `&& chmod a+rx "${YTDLP_BIN}"`].join(' '),
+        `pip3 install -q --user --upgrade "yt-dlp[default]" --break-system-packages 2>/dev/null || pip3 install -q --user --upgrade "yt-dlp[default]"`,
+        `pip install -q --user --upgrade "yt-dlp[default]" --break-system-packages 2>/dev/null || pip install -q --user --upgrade "yt-dlp[default]"`,
     ]
     for (const cmd of methods) {
         const ok = await new Promise(r => exec(cmd, ytdlpExecOpts({ timeout: 90_000 }), e => r(!e)))
@@ -788,6 +788,10 @@ async function ytdlpDownload(url, audioOnly, _retrying = false, clientIdx = 0) {
             )
         })
     } catch (e) {
+        // Stale build symptoms: YouTube says "page needs to be reloaded" / "format not available".
+        if (!_retrying && /page needs to be reloaded|requested format is not available/i.test(e.message) && clientIdx >= YT_CLIENT_ATTEMPTS.length - 1 && !_ytdlpUpgradeAttempted) {
+            if (await upgradeYtdlp()) { global.__noJsRuntimes = false; return ytdlpDownload(url, audioOnly, true) }
+        }
         // Older yt-dlp builds don't know --js-runtimes: drop it and retry once.
         if (!global.__noJsRuntimes && /no such option|unrecognized arguments|js-runtimes/i.test(e.message)) {
             global.__noJsRuntimes = true
