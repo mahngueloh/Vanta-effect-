@@ -7,6 +7,7 @@ const fs       = require('fs')
 const os       = require('os')
 const path     = require('path')
 const axios    = require('axios')
+require('../lib/nexray')   // installs the shared Nexray axios hooks (api key + failure logging)
 const { runtimeSettings, scopeAllows } = require('./ownerCmds')
 
 const MAX_MUSIC_SECS  = 900   // 15 min  — anything longer is not a song
@@ -309,7 +310,7 @@ async function nexraySpotify(input) {
             })
             const r = res.data?.result
             const dl = r?.download_url || (r?.url && !/open\.spotify\.com/.test(r.url) ? r.url : null)
-            if (!res.data?.status || !dl) return null
+            if (!res.data?.status || !dl) { console.error('[downloader] Nexray spotify: no download link in reply:', JSON.stringify(res.data).slice(0, 200)); return null }
             return { ...r, dl }
         } catch (e) {
             const code = e.response?.status
