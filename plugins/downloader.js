@@ -719,6 +719,9 @@ async function hasYtdlp() {
 
 async function ensureYtdlp() {
     try {
+        // Heal a broken leftover (a python-script build on a host without python): remove it so the PATH falls back.
+        const works0 = await new Promise(r => exec('yt-dlp --version', ytdlpExecOpts(), e => r(!e)))
+        if (!works0) { try { fs.unlinkSync(YTDLP_BIN); _ytdlpOk = null; console.log('[ytdlp] removed a broken yt-dlp build') } catch {} }
         const ok = await hasYtdlp()
         if (!ok) return
         const ver = await new Promise(r => exec('yt-dlp --version', ytdlpExecOpts(), (e, out) => r(String(out || '').trim())))
@@ -732,19 +735,32 @@ async function upgradeYtdlp() {
     if (_ytdlpUpgradeAttempted) return false
     _ytdlpUpgradeAttempted = true
     console.log('⚙️   yt-dlp looks outdated for YouTube (stale build) — upgrading to the latest release (one time)...')
-    const methods = [
-        // Standalone release first — newest build (bundles the YouTube JS-challenge solver)
-        [`curl -sL --fail https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp`, `-o "${YTDLP_BIN}"`, `&& chmod a+rx "${YTDLP_BIN}"`].join(' '),
-        [`wget -qO "${YTDLP_BIN}"`, `https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp`, `&& chmod a+rx "${YTDLP_BIN}"`].join(' '),
-        `pip3 install -q --user --upgrade "yt-dlp[default]" --break-system-packages 2>/dev/null || pip3 install -q --user --upgrade "yt-dlp[default]"`,
-        `pip install -q --user --upgrade "yt-dlp[default]" --break-system-packages 2>/dev/null || pip install -q --user --upgrade "yt-dlp[default]"`,
+    // IMPORTANT: use the PyInstaller standalone build (needs no python on the host) and verify it in a
+    // temp file BEFORE replacing anything — the plain `yt-dlp` release is a python script and bricked
+    // hosts without python3 ("/usr/bin/env: 'python3': No such file or directory").
+    const asset = process.arch === 'arm64' ? 'yt-dlp_linux_aarch64' : 'yt-dlp_linux'
+    const url = `https://github.com/yt-dlp/yt-dlp/releases/latest/download/${asset}`
+    const TMP = YTDLP_BIN + '.new'
+    const dl = [
+        `curl -sL --fail --max-time 80 "${url}" -o "${TMP}" && chmod a+rx "${TMP}"`,
+        `wget -q -T 80 -O "${TMP}" "${url}" && chmod a+rx "${TMP}"`,
     ]
-    for (const cmd of methods) {
-        const ok = await new Promise(r => exec(cmd, ytdlpExecOpts({ timeout: 90_000 }), e => r(!e)))
-        if (ok) {
-            const works = await new Promise(r => exec('yt-dlp --version', ytdlpExecOpts(), e => r(!e)))
-            if (works) { console.log('✅  yt-dlp upgraded successfully — retrying the download'); return true }
+    for (const cmd of dl) {
+        const ok = await new Promise(r => exec(cmd, ytdlpExecOpts({ timeout: 100_000 }), e => r(!e)))
+        if (!ok) continue
+        const ver = await new Promise(r => exec(`"${TMP}" --version`, ytdlpExecOpts({ timeout: 30_000 }), (e, out) => r(e ? '' : String(out || '').trim())))
+        if (ver && ver >= '2025.11.12') {
+            try { fs.renameSync(TMP, YTDLP_BIN) } catch (e) { console.log('[ytdlp] could not install new build:', e.message); continue }
+            console.log('✅  yt-dlp upgraded to ' + ver + ' — retrying the download')
+            return true
         }
+        try { fs.unlinkSync(TMP) } catch {}
+    }
+    // pip route only when python exists
+    const hasPy = await new Promise(r => exec('python3 --version', ytdlpExecOpts(), e => r(!e)))
+    if (hasPy) {
+        const ok = await new Promise(r => exec(`pip3 install -q --user --upgrade "yt-dlp[default]" --break-system-packages 2>/dev/null || pip3 install -q --user --upgrade "yt-dlp[default]"`, ytdlpExecOpts({ timeout: 100_000 }), e => r(!e)))
+        if (ok && await new Promise(r => exec('yt-dlp --version', ytdlpExecOpts(), e => r(!e)))) { console.log('✅  yt-dlp upgraded via pip'); return true }
     }
     console.log('⚠️   yt-dlp upgrade attempt failed — the 403 is likely something else (region/age-restricted video, IP block, etc.)')
     return false
