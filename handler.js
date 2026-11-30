@@ -1424,6 +1424,7 @@ async function handleMessage(sock, msg) {
                 const quoted = ctxInfo?.quotedMessage
                 const cached = ctxInfo?.stanzaId ? require('./lib/viewOnceCache').get(ctxInfo.stanzaId) : null
                 const vMsg   = extractViewOnce(quoted)
+                console.log(`[vv] stanzaId=${ctxInfo?.stanzaId} cached=${!!cached} cacheSize=${require('./lib/viewOnceCache').size()} quotedHasMedia=${!!(vMsg && Object.values(vMsg)[0]?.directPath)}`)
                 if (!cached && !vMsg) return sock.sendMessage(from, { text: fmt.box('REVEAL', [`❌ Reply to a *view-once* message with *${prefix}vv*`, `_It must have arrived while the bot was online — older ones can't be recovered._`]) }, { quoted: msg })
                 try {
                     await fmt.react(sock, msg, '⏳')
@@ -1450,7 +1451,7 @@ async function handleMessage(sock, msg) {
                     }
                     await fmt.react(sock, msg, '✅')
                 } catch (e) {
-                    await sock.sendMessage(from, { text: fmt.box('ERROR', [`❌ Couldn't retrieve it — it was probably opened before the bot saw it (${e.message})`]) }, { quoted: msg })
+                    await sock.sendMessage(from, { text: fmt.box('ERROR', [`❌ Couldn't retrieve it. The bot didn't receive this view-once photo's content (WhatsApp only gives it to the bot sometimes). Ask the sender to resend it while the bot is online, then reply .vv right away.`, `_(${String(e.message).slice(0, 60)})_`]) }, { quoted: msg })
                 }
                 break
             }
