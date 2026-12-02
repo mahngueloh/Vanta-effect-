@@ -266,7 +266,7 @@ const COBALT_HOSTS = [
 // some queries) and the separate converter step. NOTE: this endpoint can be
 // slow (~100 s seen in testing), so the timeout is generous.
 async function nexrayYtPlay(query) {
-    for (let attempt = 1; attempt <= 2; attempt++) {
+    for (let attempt = 1; attempt <= 4; attempt++) {
         try {
             const res = await axios.get('https://api.nexray.eu.cc/downloader/ytplay', {
                 params: { q: query },
@@ -285,8 +285,9 @@ async function nexrayYtPlay(query) {
             console.error(`[downloader] Nexray ytplay attempt ${attempt} failed:`, code ? `HTTP ${code}` : e.message)
             // 524/502/503/504 = their server timed out or hiccuped; a second try can
             // hit a result they already finished converting. Other errors: give up.
-            const retryable = !code || code === 524 || code === 502 || code === 503 || code === 504
-            if (!retryable || attempt === 2) return null
+            const retryable = !code || code === 500 || code === 524 || code === 502 || code === 503 || code === 504
+            if (!retryable || attempt === 4) return null
+            await sleep(2500)
         }
     }
     return null
@@ -533,8 +534,12 @@ async function nexrayVideoLadder(videoUrl, title, reasons = []) {
         [['savetube 360', '/downloader/savetube', { url: videoUrl, quality: '360' }], ['v1/ytmp4 360', '/downloader/v1/ytmp4', { url: videoUrl, resolusi: '360' }], ['ytmp4 360', '/downloader/ytmp4', { url: videoUrl, resolusi: '360' }]],
     ]
     rounds.push([['ytplayvid retry', '/downloader/ytplayvid', { q: (title && !/^https?:/.test(title)) ? title : videoUrl }], ['ytmp4 480', '/downloader/ytmp4', { url: videoUrl, resolusi: '480' }]])
-    for (const round of rounds) {
-        try { return await Promise.any(round.map(([n, pth, prm]) => one(n, pth, prm))) } catch {}
+    // Nexray's own servers fail transiently (DNS "EAI_AGAIN"), so go through the rounds twice.
+    for (let pass = 1; pass <= 2; pass++) {
+        for (const round of rounds) {
+            try { return await Promise.any(round.map(([n, pth, prm]) => one(n, pth, prm))) } catch {}
+        }
+        if (pass === 1) await sleep(4000)
     }
     return null
 }
@@ -1750,6 +1755,8 @@ async function downloadMedia(sock, from, cmd, q, msg) {
         } else {
             // Nexray ytplay = search + MP3 file link in ~1 s. Use it first and send straight away.
             try {
+              for (let round = 1; round <= 3 && !yt; round++) {
+                if (round > 1) await sleep(3000)
                 const yp = await nexrayYtPlay(q)
                 if (yp?.url) {
                     for (const h of [{}, { 'User-Agent': 'Mozilla/5.0', Referer: 'https://www.youtube.com/' }]) {
@@ -1764,8 +1771,9 @@ async function downloadMedia(sock, from, cmd, q, msg) {
                             console.error('[downloader] ytplay file was not audio')
                         } catch (e) { console.error('[downloader] ytplay file download failed:', e.message) }
                     }
-                    if (yp.id) yt = { id: yp.id, url: `https://youtu.be/${yp.id}`, title: yp.title }
+                    if (yp.id && round === 3) yt = { id: yp.id, url: `https://youtu.be/${yp.id}`, title: yp.title }
                 }
+              }
             } catch (e) { console.error('[downloader] play ytplay-first failed:', e.message) }
             if (!yt) yt = await ytSearch(q, { maxSecs: MAX_MUSIC_SECS })
             if (!yt) {
