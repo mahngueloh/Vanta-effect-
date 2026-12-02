@@ -305,7 +305,7 @@ async function fetchNexrayFile(url, label = 'nexray file') {
         { 'User-Agent': 'curl/8.4.0', Accept: '*/*' },
     ]
     let last = 'no response'
-    for (let attempt = 1; attempt <= 6; attempt++) {
+    for (let attempt = 1; attempt <= 3; attempt++) {
         let notFound = false
         for (const headers of variants) {
             try {
@@ -314,7 +314,7 @@ async function fetchNexrayFile(url, label = 'nexray file') {
                 if (res.status >= 200 && res.status < 300 && buf.length > 2000) return buf
                 last = `HTTP ${res.status}`
                 if (res.status === 404) notFound = true
-                if (attempt === 1 || attempt === 6) console.error(`[downloader] ${label}: HTTP ${res.status} type=${res.headers?.['content-type']} host=${new URL(url).host} body="${buf.slice(0, 160).toString('utf8').replace(/\s+/g, ' ')}"`)
+                if (attempt === 1) console.error(`[downloader] ${label}: HTTP ${res.status} type=${res.headers?.['content-type']} host=${new URL(url).host} body="${buf.slice(0, 160).toString('utf8').replace(/\s+/g, ' ')}"`)
             } catch (e) { last = e.message }
         }
         if (!notFound && attempt >= 2) break
