@@ -277,8 +277,8 @@ async function nexrayYtPlay(query) {
                 },
             })
             const r = res.data?.result
-            const dl = r?.url || r?.download_url
-            if (!res.data?.status || !dl) return null
+            const dl = r?.download_url || r?.downloadUrl || (r?.url && !/youtu/i.test(r.url) ? r.url : null)
+            if (!res.data?.status || !dl) { console.error('[downloader] Nexray ytplay no file link:', JSON.stringify(res.data || '').slice(0, 200)); return null }
             return { url: dl, title: r.title || query, secs: Number(r.seconds || r.duration) || 0, id: r.id || null }
         } catch (e) {
             const code = e.response?.status
@@ -502,8 +502,10 @@ async function nexrayVideoLadder(videoUrl, title, reasons = []) {
             else if (r.type === 'json') {
                 if (r.json?.status === false || r.status >= 400) throw new Error(`API ${r.status}: ${nx.cleanErr(r.json) || 'error'}`)
                 const res = r.json?.result || {}
-                const link = res.url || res.download_url || res.downloadUrl || res.link || res.video || nx.pickUrl(r.json)
-                if (!link) throw new Error('no link in reply')
+                const notYt = (u) => u && !/(^|\/\/)(www\.|m\.)?(youtube\.com|youtu\.be)\//i.test(u)
+                // Nexray replies carry BOTH `url` (the YouTube page) and `download_url` (the file): use the file.
+                const link = [res.download_url, res.downloadUrl, res.video, res.link, res.url, nx.pickUrl(r.json)].find(notYt)
+                if (!link) throw new Error('no file link in reply')
                 // Some links 403 for the default client — retry with plain headers, then browser-like ones.
                 const hdrs = [{}, { 'User-Agent': 'Mozilla/5.0', Referer: 'https://www.youtube.com/' }, { 'User-Agent': 'curl/8.4.0', Accept: '*/*' }]
                 let lastErr
@@ -1746,7 +1748,26 @@ async function downloadMedia(sock, from, cmd, q, msg) {
         if (q.startsWith('http') && ytIdMatch) {
             yt = { id: ytIdMatch[1], url: `https://youtu.be/${ytIdMatch[1]}`, title: q }
         } else {
-            yt = await ytSearch(q, { maxSecs: MAX_MUSIC_SECS })
+            // Nexray ytplay = search + MP3 file link in ~1 s. Use it first and send straight away.
+            try {
+                const yp = await nexrayYtPlay(q)
+                if (yp?.url) {
+                    for (const h of [{}, { 'User-Agent': 'Mozilla/5.0', Referer: 'https://www.youtube.com/' }]) {
+                        try {
+                            let b = await toBuffer(yp.url, { headers: h, label: 'Nexray ytplay', timeoutMs: 120_000 })
+                            if (!looksLikeAudio(b) && validateMedia(b, 'video')) b = await convertVideoBufferToAudio(b)
+                            if (looksLikeAudio(b)) {
+                                await sendAudioFile(sock, from, b, yp.title || q, msg)
+                                await fmt.done(sock, msg)
+                                return
+                            }
+                            console.error('[downloader] ytplay file was not audio')
+                        } catch (e) { console.error('[downloader] ytplay file download failed:', e.message) }
+                    }
+                    if (yp.id) yt = { id: yp.id, url: `https://youtu.be/${yp.id}`, title: yp.title }
+                }
+            } catch (e) { console.error('[downloader] play ytplay-first failed:', e.message) }
+            if (!yt) yt = await ytSearch(q, { maxSecs: MAX_MUSIC_SECS })
             if (!yt) {
                 // Last-resort search — the ytplay endpoint is slow, so it now
                 // has a short timeout; failing here just means "not found".
