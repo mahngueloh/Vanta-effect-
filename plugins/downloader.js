@@ -293,6 +293,36 @@ async function nexrayYtPlay(query) {
     return null
 }
 
+
+// Download a file link returned by Nexray. Their file hosts (delta…) often answer 404 for a few
+// seconds while the file is still being prepared, and some reject unfamiliar clients — so poll
+// with a few header styles and LOG what the host actually said.
+async function fetchNexrayFile(url, label = 'nexray file') {
+    const UAS = 'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36'
+    const variants = [
+        { 'User-Agent': UAS, Accept: '*/*', Referer: 'https://api.nexray.eu.cc/' },
+        { 'User-Agent': UAS, Accept: '*/*' },
+        { 'User-Agent': 'curl/8.4.0', Accept: '*/*' },
+    ]
+    let last = 'no response'
+    for (let attempt = 1; attempt <= 6; attempt++) {
+        let notFound = false
+        for (const headers of variants) {
+            try {
+                const res = await axios.get(url, { headers, timeout: 120_000, responseType: 'arraybuffer', maxRedirects: 5, maxContentLength: MAX_BYTES, maxBodyLength: MAX_BYTES, validateStatus: () => true })
+                const buf = Buffer.from(res.data)
+                if (res.status >= 200 && res.status < 300 && buf.length > 2000) return buf
+                last = `HTTP ${res.status}`
+                if (res.status === 404) notFound = true
+                if (attempt === 1 || attempt === 6) console.error(`[downloader] ${label}: HTTP ${res.status} type=${res.headers?.['content-type']} host=${new URL(url).host} body="${buf.slice(0, 160).toString('utf8').replace(/\s+/g, ' ')}"`)
+            } catch (e) { last = e.message }
+        }
+        if (!notFound && attempt >= 2) break
+        await new Promise(r => setTimeout(r, 3500))
+    }
+    throw new Error(`${label} returned ${last}`)
+}
+
 // Nexray Spotify:
 //   link  → GET /downloader/spotify?url=<spotify link>
 //   words → GET /downloader/spotifyplay?q=<song name>
@@ -508,12 +538,7 @@ async function nexrayVideoLadder(videoUrl, title, reasons = []) {
                 const link = [res.download_url, res.downloadUrl, res.video, res.link, res.url, nx.pickUrl(r.json)].find(notYt)
                 if (!link) throw new Error('no file link in reply')
                 // Some links 403 for the default client — retry with plain headers, then browser-like ones.
-                const hdrs = [{}, { 'User-Agent': 'Mozilla/5.0', Referer: 'https://www.youtube.com/' }, { 'User-Agent': 'curl/8.4.0', Accept: '*/*' }]
-                let lastErr
-                for (const h of hdrs) {
-                    try { buf = await toBuffer(link, { headers: h, label: 'Nexray ' + name, timeoutMs: 120_000 }); break } catch (e) { lastErr = e }
-                }
-                if (!buf) throw lastErr || new Error('file download failed')
+                buf = await fetchNexrayFile(link, 'Nexray ' + name + ' file')
             } else throw new Error(`HTTP ${r.status} ${r.raw || ''}`.slice(0, 80))
             if (!buf || !validateMedia(buf, 'video')) throw new Error('not a valid video file')
             console.log(`[downloader] video ladder ${name} OK (${(buf.length / 1048576).toFixed(1)} MB)`)
@@ -1755,13 +1780,13 @@ async function downloadMedia(sock, from, cmd, q, msg) {
         } else {
             // Nexray ytplay = search + MP3 file link in ~1 s. Use it first and send straight away.
             try {
-              for (let round = 1; round <= 3 && !yt; round++) {
+              for (let round = 1; round <= 2 && !yt; round++) {
                 if (round > 1) await sleep(3000)
                 const yp = await nexrayYtPlay(q)
                 if (yp?.url) {
-                    for (const h of [{}, { 'User-Agent': 'Mozilla/5.0', Referer: 'https://www.youtube.com/' }]) {
+                    for (const h of [0]) {
                         try {
-                            let b = await toBuffer(yp.url, { headers: h, label: 'Nexray ytplay', timeoutMs: 120_000 })
+                            let b = await fetchNexrayFile(yp.url, 'Nexray ytplay file')
                             if (!looksLikeAudio(b) && validateMedia(b, 'video')) b = await convertVideoBufferToAudio(b)
                             if (looksLikeAudio(b)) {
                                 await sendAudioFile(sock, from, b, yp.title || q, msg)
@@ -1771,7 +1796,7 @@ async function downloadMedia(sock, from, cmd, q, msg) {
                             console.error('[downloader] ytplay file was not audio')
                         } catch (e) { console.error('[downloader] ytplay file download failed:', e.message) }
                     }
-                    if (yp.id && round === 3) yt = { id: yp.id, url: `https://youtu.be/${yp.id}`, title: yp.title }
+                    if (yp.id && round === 2) yt = { id: yp.id, url: `https://youtu.be/${yp.id}`, title: yp.title }
                 }
               }
             } catch (e) { console.error('[downloader] play ytplay-first failed:', e.message) }
