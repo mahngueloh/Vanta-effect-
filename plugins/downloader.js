@@ -1764,148 +1764,187 @@ async function sendAudioFile(sock, from, buf, title, msg) {
     }, { quoted: msg })
 }
 
+// ═════════════════════════════════════════════════════════════════════════════
+//  .play / .ytmp4 — rebuilt on the Nexray API (https://api.nexray.eu.cc)
+//
+//  Endpoints used (all GET):
+//    /downloader/ytplay      q            search + MP3 link   (result.id, result.download_url)
+//    /downloader/ytplayvid   q            search + MP4 link
+//    /downloader/ytmp3 , /v1/ytmp3   url
+//    /downloader/ytmp4 , /v1/ytmp4   url, resolusi
+//    /downloader/savetube    url, quality (mp3 | 144…1080)
+//    /downloader/spotifyplay q            search + MP3 link
+//  Every reply has result.url (the YouTube PAGE) and result.download_url (the FILE) — the file
+//  is always download_url. Nexray's file host sometimes returns 404 for files it never made, so
+//  every candidate is verified (real bytes, right media type) and the next one is tried.
+// ═════════════════════════════════════════════════════════════════════════════
+const NX_YT_RE = /(?:youtu\.be\/|[?&]v=|\/shorts\/|\/embed\/|\/live\/)([\w-]{11})/
+
+function nxFileLink(json) {
+    const nx = require('../lib/nexray')
+    const res = json?.result || {}
+    const notYt = (u) => typeof u === 'string' && /^https?:/i.test(u) && !/(^|\/\/)(www\.|m\.|music\.)?(youtube\.com|youtu\.be)\//i.test(u)
+    return [res.download_url, res.downloadUrl, res.audio, res.video, res.link, res.url, nx.pickUrl(json)].find(notYt) || null
+}
+
+// One candidate: call endpoint → take file link → download → verify. Throws with err.meta (the
+// search info Nexray returned: id/title/seconds) so a dead file link still gives us the video id.
+async function nxCandidate(name, path, params, kind, reasons) {
+    const nx = require('../lib/nexray')
+    let meta = null
+    try {
+        const r = await nx.call(path, { params, timeout: 60_000 })
+        let buf = null
+        if (r.type === 'binary') buf = r.buf
+        else if (r.type === 'json') {
+            const res = r.json?.result
+            if (res && typeof res === 'object') meta = { id: res.id || null, title: res.title || null, secs: Number(res.seconds || res.duration) || 0 }
+            if (r.json?.status === false || r.status >= 400) throw new Error(`API ${r.status}: ${nx.cleanErr(r.json) || 'error'}`)
+            const link = nxFileLink(r.json)
+            if (!link) throw new Error('no file link in reply')
+            buf = await fetchNexrayFile(link, `Nexray ${name} file`)
+        } else throw new Error(`HTTP ${r.status} ${r.raw || ''}`)
+        if (kind === 'audio') {
+            if (!looksLikeAudio(buf)) {
+                if (validateMedia(buf, 'video')) buf = await convertVideoBufferToAudio(buf)
+                else throw new Error('file is not audio')
+            }
+        } else if (!validateMedia(buf, 'video')) throw new Error('file is not a valid video')
+        console.log(`[nexray] ${name} OK (${(buf.length / 1048576).toFixed(1)} MB)`)
+        return { buf, meta, name }
+    } catch (e) {
+        const why = String(e.message || e).replace(/\s+/g, ' ').slice(0, 90)
+        console.error(`[nexray] ${name} failed: ${why}`)
+        reasons.push(`${name}: ${why}`)
+        e.meta = meta
+        throw e
+    }
+}
+
+// Run candidates side by side; first verified file wins. Returns { buf, meta } or { meta } (no file).
+async function nxRace(list, kind, reasons) {
+    let meta = null
+    const wrapped = list.map(([name, path, params]) =>
+        nxCandidate(name, path, params, kind, reasons).catch(e => { if (e.meta && !meta) meta = e.meta; throw e }))
+    try { const w = await Promise.any(wrapped); return { buf: w.buf, meta: w.meta || meta } } catch { return { buf: null, meta } }
+}
+
+const nxPause = (ms) => new Promise(r => setTimeout(r, ms))
+
+async function nexrayPlay(sock, from, q, msg) {
+    const p = config.prefix
+    const reasons = []
+    const idm = q.match(NX_YT_RE)
+    const isUrl = /^https?:/i.test(q) && idm
+    let id = isUrl ? idm[1] : null
+    let title = isUrl ? null : q
+    let buf = null
+
+    await sock.sendMessage(from, { text: cardSearching(q) }, { quoted: msg })
+
+    // Step 1 — search-and-download endpoints (they also tell us the video id)
+    if (!isUrl) {
+        const r1 = await nxRace([['ytplay', '/downloader/ytplay', { q }], ['spotifyplay', '/downloader/spotifyplay', { q }]], 'audio', reasons)
+        if (r1.meta?.id && !id) id = r1.meta.id
+        if (r1.meta?.title) title = r1.meta.title
+        buf = r1.buf
+    }
+    // Step 2 — link-based endpoints, tried twice (Nexray's servers fail transiently)
+    if (!buf) {
+        if (!id) { try { const s = await ytSearch(q, { maxSecs: MAX_MUSIC_SECS }); if (s) { id = s.id || (s.url.match(NX_YT_RE) || [])[1]; title = s.title || title } } catch {} }
+        if (id) {
+            const url = `https://youtu.be/${id}`
+            for (let pass = 1; pass <= 2 && !buf; pass++) {
+                if (pass > 1) await nxPause(3000)
+                const r2 = await nxRace([
+                    ['v1/ytmp3', '/downloader/v1/ytmp3', { url }],
+                    ['ytmp3', '/downloader/ytmp3', { url }],
+                    ['savetube mp3', '/downloader/savetube', { url, quality: 'mp3' }],
+                    ['v1/ytmp4 360', '/downloader/v1/ytmp4', { url, resolusi: '360' }],
+                ], 'audio', reasons)
+                buf = r2.buf
+            }
+        }
+    }
+    // Step 3 — SoundCloud via Nexray
+    if (!buf) { try { buf = await soundcloudAudio(title && !/^https?:/.test(title) ? title : q) } catch (e) { reasons.push('soundcloud: ' + e.message) } }
+
+    if (!buf) {
+        if (!id && !reasons.length) return sock.sendMessage(from, { text: cardNotFound(q, [`${p}ytmp3`, `${p}spotify`]) }, { quoted: msg })
+        const tail = [...new Set(reasons.map(x => x.slice(0, 70)))].slice(-4).join('\n')
+        return sock.sendMessage(from, { text: cardError('Found it but couldn\'t download right now' + (tail ? `\n_${tail}_` : ''), `Try again in a minute${id ? `, or: ${p}ytmp3 https://youtu.be/${id}` : ''}`) }, { quoted: msg })
+    }
+    await sendAudioFile(sock, from, buf, title && !/^https?:/.test(title) ? title : q, msg)
+    await fmt.done(sock, msg)
+}
+
+async function nexrayVideo(sock, from, q, msg) {
+    const p = config.prefix
+    const reasons = []
+    let url = q.trim(), title = q, duration = '', quality = ''
+    const idm = url.match(NX_YT_RE)
+    const isUrl = /^https?:/i.test(url) && idm
+    let id = isUrl ? idm[1] : null
+    if (isUrl) {
+        url = `https://www.youtube.com/watch?v=${id}`
+        await sock.sendMessage(from, { text: cardDownloading('YouTube video') }, { quoted: msg })
+    } else {
+        await sock.sendMessage(from, { text: cardSearching(q) }, { quoted: msg })
+    }
+    let buf = null
+
+    // Step 1 — search-and-download (gives the id too)
+    if (!isUrl) {
+        const r1 = await nxRace([['ytplayvid', '/downloader/ytplayvid', { q }]], 'video', reasons)
+        if (r1.meta?.id) id = r1.meta.id
+        if (r1.meta?.title) title = r1.meta.title
+        if (r1.meta?.secs) duration = fmtDur(r1.meta.secs)
+        buf = r1.buf
+        if (buf) quality = ''
+        if (!id) { try { const s = await ytSearch(q, { maxSecs: MAX_VIDEO_SECS }); if (s) { id = (s.url.match(NX_YT_RE) || [])[1]; title = s.title || title; duration = s.duration || duration } } catch {} }
+        if (!id && !buf) return sock.sendMessage(from, { text: cardNotFound(q, [`${p}ytmp4 <YouTube URL>`]) }, { quoted: msg })
+        if (id) url = `https://www.youtube.com/watch?v=${id}`
+    }
+    // Step 2 — link-based endpoints: 720 → 480 → 360, two passes
+    if (!buf) {
+        for (let pass = 1; pass <= 2 && !buf; pass++) {
+            if (pass > 1) await nxPause(4000)
+            for (const res of ['720', '480', '360']) {
+                const r = await nxRace([
+                    [`v1/ytmp4 ${res}`, '/downloader/v1/ytmp4', { url, resolusi: res }],
+                    [`ytmp4 ${res}`, '/downloader/ytmp4', { url, resolusi: res }],
+                    [`savetube ${res}`, '/downloader/savetube', { url, quality: res }],
+                ], 'video', reasons)
+                if (r.buf) { buf = r.buf; quality = res + 'p'; break }
+            }
+        }
+    }
+    // Step 3 — last resort: yt-dlp on this host
+    if (!buf) {
+        try { if (await hasYtdlp()) buf = await ytdlpDownload(url, false) } catch (e) { reasons.push('yt-dlp: ' + String(e.message || e).slice(0, 70)) }
+    }
+
+    if (!buf) {
+        const vid = id || (url.match(NX_YT_RE) || [])[1]
+        const links = vid ? [`🔗 *Download in your browser:*`, `• https://ssyoutube.com/watch?v=${vid}`, `• https://cobalt.tools/?u=${encodeURIComponent('https://www.youtube.com/watch?v=' + vid)}`, `• https://y2mate.nu/en/youtube/${vid}`].join('\n') : ''
+        const tail = [...new Set(reasons.map(x => x.slice(0, 70)))].slice(-4).join('\n')
+        return sock.sendMessage(from, { text: cardError('Could not download this video right now' + (tail ? `\n_${tail}_` : ''), `Try again in a minute: ${p}ytmp4 <URL>`) + (links ? `\n\n${links}` : '') }, { quoted: msg })
+    }
+    await sock.sendMessage(from, {
+        video: buf,
+        mimetype: 'video/mp4',
+        caption: fmt.box('🎬 VIDEO', [`✦ *${title}*`, duration ? `⏱ ${duration}` : null, quality ? `📺 ${quality}` : null].filter(Boolean)),
+    }, { quoted: msg })
+    await fmt.done(sock, msg)
+}
+
 async function downloadMedia(sock, from, cmd, q, msg) {
     const p = config.prefix
 
     // ── PLAY / SONG / MUSIC ───────────────────────────────────────────────────
     if (['play', 'song', 'song2', 'music', 'mp3'].includes(cmd)) {
         if (!q) return sock.sendMessage(from, { text: fmt.usage('play', '<song name or YouTube URL>') }, { quoted: msg })
-        await sock.sendMessage(from, { text: cardSearching(q) }, { quoted: msg })
-
-        // Resolve the query to a YouTube video — direct URL if given, else search
-        let yt = null
-        const ytIdMatch = q.match(/(?:youtu\.be\/|[?&]v=|shorts\/)([\w-]{11})/)
-        if (q.startsWith('http') && ytIdMatch) {
-            yt = { id: ytIdMatch[1], url: `https://youtu.be/${ytIdMatch[1]}`, title: q }
-        } else {
-            // Nexray ytplay = search + MP3 file link in ~1 s. Use it first and send straight away.
-            try {
-              for (let round = 1; round <= 2 && !yt; round++) {
-                if (round > 1) await sleep(3000)
-                const yp = await nexrayYtPlay(q)
-                if (yp?.url) {
-                    for (const h of [0]) {
-                        try {
-                            let b = await fetchNexrayFile(yp.url, 'Nexray ytplay file')
-                            if (!looksLikeAudio(b) && validateMedia(b, 'video')) b = await convertVideoBufferToAudio(b)
-                            if (looksLikeAudio(b)) {
-                                await sendAudioFile(sock, from, b, yp.title || q, msg)
-                                await fmt.done(sock, msg)
-                                return
-                            }
-                            console.error('[downloader] ytplay file was not audio')
-                        } catch (e) { console.error('[downloader] ytplay file download failed:', e.message) }
-                    }
-                    if (yp.id && round === 2) yt = { id: yp.id, url: `https://youtu.be/${yp.id}`, title: yp.title }
-                }
-              }
-            } catch (e) { console.error('[downloader] play ytplay-first failed:', e.message) }
-            if (!yt) yt = await ytSearch(q, { maxSecs: MAX_MUSIC_SECS })
-            if (!yt) {
-                // Last-resort search — the ytplay endpoint is slow, so it now
-                // has a short timeout; failing here just means "not found".
-                try {
-                    const yp = await nexrayYtPlay(q)
-                    if (yp?.id) yt = { id: yp.id, url: `https://youtu.be/${yp.id}`, title: yp.title }
-                } catch (e) { console.error('[downloader] play ytplay fallback failed:', e.message) }
-            }
-        }
-        if (!yt) {
-            await sock.sendMessage(from, { text: cardNotFound(q, [`${p}ytmp3`, `${p}spotify`]) }, { quoted: msg })
-            return
-        }
-
-        // ── PRIMARY: the WORKING video system ─────────────────────────────
-        // Nexray v1/ytmp4 downloads the MP4 (360p — plenty for audio, keeps the
-        // download fast and small), then ffmpeg strips the audio track into a
-        // real MP3. This is the same hosted extraction .video relies on, so
-        // play no longer depends on the flaky /downloader/ytmp3 & ytplay audio
-        // endpoints hitting YouTube from this host.
-        try {
-            const nx = await nexrayYtMp4(yt.url, '360')
-            if (nx?.url) {
-                const videoBuf = await withRetry(() => toBuffer(nx.url, { label: 'Nexray MP4', timeoutMs: 120_000 }), 2)
-                if (validateMedia(videoBuf, 'video')) {
-                    const audioBuf = await convertVideoBufferToAudio(videoBuf)
-                    await sendAudioFile(sock, from, audioBuf, yt.title || nx.title || q, msg)
-                    await fmt.done(sock, msg)
-                    return
-                }
-                console.error('[downloader] Nexray MP4 failed video validation, trying next source')
-            }
-        } catch (e) { console.error('[downloader] video→audio step failed:', e.message) }
-
-        // ── FALLBACK 1: Nexray ytmp3 direct (~1s, hosted MP3 link) ────────
-        try {
-            const mp3 = await nexrayYtMp3(yt.url)
-            if (mp3) {
-                const buf = await withRetry(() => toBuffer(mp3.url, { label: 'Nexray MP3', timeoutMs: 120_000 }), 2)
-                if (looksLikeAudio(buf)) {
-                    await sendAudioFile(sock, from, buf, yt.title || mp3.title || q, msg)
-                    await fmt.done(sock, msg)
-                    return
-                }
-            }
-        } catch (e) { console.error('[downloader] Nexray ytmp3 fallback failed:', e.message) }
-
-        // ── FALLBACK 1b: other Nexray sources (v1 ytmp3, savetube, Spotify, ytplay, mp4) ──
-        try {
-            const xb = await nexrayExtraAudio(yt, q)
-            if (xb) {
-                await sendAudioFile(sock, from, xb, yt.title && !/^https?:/.test(yt.title) ? yt.title : q, msg)
-                await fmt.done(sock, msg)
-                return
-            }
-        } catch (e) { console.error('[downloader] nexray extra audio failed:', e.message) }
-
-        // ── FALLBACK 1c: SoundCloud (works even when YouTube blocks this host) ──
-        try {
-            const sc = await soundcloudAudio(yt.title && !/^https?:/.test(yt.title) ? yt.title : q)
-            if (sc) {
-                await sendAudioFile(sock, from, sc, yt.title && !/^https?:/.test(yt.title) ? yt.title : q, msg)
-                await fmt.done(sock, msg)
-                return
-            }
-        } catch (e) { console.error('[downloader] soundcloud fallback failed:', e.message) }
-
-        // ── FALLBACK 2: JioSaavn (best for music — real HQ MP3 links) ─────
-        const saavn = await saavnSearch(q)
-        if (saavn && saavn.secs <= MAX_MUSIC_SECS) {
-            try {
-                const buf = await withRetry(() => toBuffer(saavn.dlUrl, { label: 'JioSaavn', timeoutMs: 60_000 }), 2)
-                await sendAudioFile(sock, from, buf, saavn.title, msg)
-                await fmt.done(sock, msg)
-                return
-            } catch (e) { console.error('[downloader]', e.message) }
-        }
-
-        // ── FALLBACK 3: ruhend → yt-dlp → direct URL → Vreden ─────────────
-        try {
-            let buf = null
-            const rd = await ruhendYtMp3(yt.url)
-            if (rd?.audio) buf = await withRetry(() => toBuffer(rd.audio, { timeoutMs: 90_000 }), 2)
-            if (!buf) {
-                try {
-                    if (await hasYtdlp()) buf = await ytdlpDownload(yt.url, true)
-                } catch (e) { console.error('[downloader] yt-dlp audio failed, trying next source:', e.message) }
-            }
-            if (!buf) {
-                const dlUrl = await ytAudioUrl(yt.id)
-                if (dlUrl) buf = await withRetry(() => toBuffer(dlUrl, { timeoutMs: 90_000 }), 2)
-            }
-            if (!buf) {
-                const vd = await vredenYtAudio(yt.url)
-                if (vd?.audioUrl) buf = await withRetry(() => toBuffer(vd.audioUrl, { timeoutMs: 90_000 }), 2)
-            }
-            if (!buf || !validateMedia(buf, 'audio')) throw new Error('all sources failed')
-            await sendAudioFile(sock, from, buf, yt.title, msg)
-            await fmt.done(sock, msg)
-        } catch (e) {
-            console.error('[downloader]', e.message)
-            await sock.sendMessage(from, {
-                text: cardError(`Found it but couldn't download (${e.message})`, `Try: ${p}ytmp3 ${yt.url}`)
-            }, { quoted: msg })
-        }
+        try { await nexrayPlay(sock, from, q, msg) } catch (e) { console.error('[nexray] play crashed:', e.stack || e.message); await sock.sendMessage(from, { text: cardError(e.message || 'Play failed') }, { quoted: msg }) }
         return
     }
 
@@ -1992,82 +2031,7 @@ async function downloadMedia(sock, from, cmd, q, msg) {
     // ── YTMP4 / VIDEO  (YouTube → MP4 video) ──────────────────────────────────
     if (['ytmp4', 'yt', 'tovideo', 'video', 'ytv', 'download'].includes(cmd)) {
         if (!q) return sock.sendMessage(from, { text: fmt.usage(cmd, '<YouTube URL or search>') }, { quoted: msg })
-
-        let url = q.trim(), title = q, duration = ''
-        // youtu.be/ID?si=…, shorts, m.youtube… → canonical watch URL (extra params break some sources)
-        { const mId = url.match(/(?:youtu\.be\/|[?&]v=|\/shorts\/|\/embed\/|\/live\/)([\w-]{11})/); if (/^https?:/i.test(url) && mId) url = `https://www.youtube.com/watch?v=${mId[1]}` }
-
-        if (!url.startsWith('http')) {
-            await sock.sendMessage(from, { text: cardSearching(q) }, { quoted: msg })
-            let r = await ytSearch(q, { maxSecs: MAX_VIDEO_SECS })
-            if (!r) {
-                // Last-resort search: Nexray ytplay resolves a plain phrase to a
-                // video — so "Couldn't find" only appears when every search died.
-                try {
-                    const yp = await nexrayYtPlay(q)
-                    if (yp?.id) r = { url: `https://youtu.be/${yp.id}`, title: yp.title, duration: fmtDur(yp.secs) }
-                } catch (e) { console.error('[downloader] video search ytplay fallback failed:', e.message) }
-            }
-            if (!r) return sock.sendMessage(from, { text: cardNotFound(q, [`_${p}ytmp4_`]) }, { quoted: msg })
-            url = r.url; title = r.title; duration = r.duration
-        } else {
-            await sock.sendMessage(from, { text: cardDownloading('YouTube video') }, { quoted: msg })
-        }
-
-        try {
-            let buf = null
-            let vidQuality = ''
-
-            // 0️⃣ Nexray ladder (several endpoints, 720p → 360p)
-            const why = []
-            global.__ytWhy = why
-            const lad = await nexrayVideoLadder(url, title, why)
-            if (lad) { buf = lad.buf; vidQuality = lad.quality }
-
-            // 1️⃣ Savage API (fast path — hosted extraction, not this host's IP)
-            const sd = buf ? null : await savageYtVideo(url)
-            if (sd?.videoUrl) {
-                buf = await withRetry(() => toBuffer(sd.videoUrl, { timeoutMs: 120_000 }), 2)
-            }
-
-            // 1️⃣ ruhend-scraper
-            if (!buf) {
-                const rd = await ruhendYtMp4(url)
-                if (rd?.video) {
-                    buf = await withRetry(() => toBuffer(rd.video, { timeoutMs: 120_000 }), 2)
-                }
-            }
-
-            if (!buf) {
-                try {
-                    const ytdlp = await hasYtdlp()
-                    if (ytdlp) {
-                        buf = await ytdlpDownload(url, false)
-                    } else {
-                        const dlUrl = await cobaltFetch(url, false)
-                        buf = await withRetry(() => toBuffer(dlUrl, { timeoutMs: 120_000 }), 2)
-                    }
-                } catch (e) { (global.__ytWhy = global.__ytWhy || []).push('yt-dlp/cobalt: ' + (e.message || 'failed')) }
-            }
-            if (!buf) throw new Error('Could not download this video right now' + ((global.__ytWhy || []).length ? '\n_' + [...new Set(global.__ytWhy.map(x => x.slice(0, 70)))].slice(-4).join('\n') + '_' : ''))
-            await sock.sendMessage(from, {
-                video:   buf,
-                mimetype: 'video/mp4',
-                caption:  fmt.box('🎬 VIDEO', [`✦ *${title}*`, duration ? `⏱ ${duration}` : null, vidQuality ? `📺 ${vidQuality}` : null].filter(Boolean)),
-            }, { quoted: msg })
-            await fmt.done(sock, msg)
-        } catch (e) {
-            // Link form: when the bot itself can't fetch the file, give direct browser download pages
-            // that work from the user's own phone (the video path above is unchanged).
-            const vid = (url.match(/[?&]v=([\w-]{11})/) || [])[1]
-            const links = vid ? [
-                `🔗 *Download in your browser:*`,
-                `• https://ssyoutube.com/watch?v=${vid}`,
-                `• https://cobalt.tools/?u=${encodeURIComponent('https://www.youtube.com/watch?v=' + vid)}`,
-                `• https://y2mate.nu/en/youtube/${vid}`,
-            ].join('\n') : ''
-            await sock.sendMessage(from, { text: cardError(e.message || 'Download failed', `Try again in a moment: ${p}ytmp4 <URL>`) + (links ? `\n\n${links}` : '') }, { quoted: msg })
-        }
+        try { await nexrayVideo(sock, from, q, msg) } catch (e) { console.error('[nexray] video crashed:', e.stack || e.message); await sock.sendMessage(from, { text: cardError(e.message || 'Video download failed') }, { quoted: msg }) }
         return
     }
 
