@@ -1829,6 +1829,71 @@ async function nxRace(list, kind, reasons) {
     try { const w = await Promise.any(wrapped); return { buf: w.buf, meta: w.meta || meta } } catch { return { buf: null, meta } }
 }
 
+
+// ── Fallback API: obitotechapis (https://obitotechapis.devs.surf — no key) ─────────────────
+// Its docs don't name the download-link field, and some routes stream the media itself, so this
+// accepts BOTH: a media response (bytes) or JSON where any non-YouTube, non-image URL is the file.
+const OBITO = 'https://obitotechapis.devs.surf'
+
+function obitoFindLink(json) {
+    const bad = (u) => /(youtube\.com|youtu\.be|ytimg\.com|googleusercontent|\.(jpe?g|png|webp|gif)(\?|$))/i.test(u)
+    const pri = ['download_url', 'downloadUrl', 'download', 'stream_url', 'streamUrl', 'play_url', 'playUrl', 'audio_url', 'audioUrl', 'video_url', 'videoUrl', 'direct_url', 'directUrl', 'url', 'link', 'audio', 'video']
+    const found = []
+    const walk = (o, key, depth) => {
+        if (depth > 5 || o == null) return
+        if (typeof o === 'string') { if (/^(https?:\/\/|\/)/.test(o) && !bad(o)) found.push([key, o]); return }
+        if (Array.isArray(o)) { o.slice(0, 5).forEach(x => walk(x, key, depth + 1)); return }
+        if (typeof o === 'object') for (const [k, v] of Object.entries(o)) walk(v, k, depth + 1)
+    }
+    walk(json?.result ?? json?.data ?? json, '', 0)
+    found.sort((a, b) => { const ia = pri.indexOf(a[0]), ib = pri.indexOf(b[0]); return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) })
+    const l = found[0]?.[1]
+    return l ? (l.startsWith('/') ? OBITO + l : l) : null
+}
+
+async function obitoCandidate(name, route, params, kind, reasons) {
+    try {
+        const res = await axios.get(OBITO + route, {
+            params, timeout: 150_000, responseType: 'arraybuffer', maxContentLength: MAX_BYTES, maxBodyLength: MAX_BYTES,
+            validateStatus: () => true, headers: { 'User-Agent': UA, Accept: '*/*' },
+        })
+        let buf = Buffer.from(res.data)
+        const ct = String(res.headers['content-type'] || '').toLowerCase()
+        if (!(res.status >= 200 && res.status < 300)) throw new Error(`HTTP ${res.status} ${buf.slice(0, 80).toString('utf8').replace(/\s+/g, ' ')}`)
+        if (!/^(audio|video)\//.test(ct) && !/octet-stream/.test(ct)) {
+            let json = null
+            try { json = JSON.parse(buf.toString('utf8')) } catch {}
+            if (!json) throw new Error('unexpected reply: ' + buf.slice(0, 80).toString('utf8').replace(/\s+/g, ' '))
+            if (json.status === false || json.success === false || json.error) throw new Error(String(json.error || json.message || 'error').slice(0, 80))
+            const link = obitoFindLink(json)
+            if (!link) throw new Error('no file link in reply: ' + JSON.stringify(json).slice(0, 100))
+            buf = await fetchNexrayFile(link, `Obito ${name} file`)
+        }
+        if (kind === 'audio') {
+            if (!looksLikeAudio(buf)) buf = await convertVideoBufferToAudio(buf)   // e.g. WebM/Opus → MP3
+        } else if (!validateMedia(buf, 'video')) {
+            const stamp = Date.now() + '-' + Math.random().toString(36).slice(2), tmpIn = path.join(DL_TMP_DIR, `ob-${stamp}.in`), tmpOut = path.join(DL_TMP_DIR, `ob-${stamp}.mp4`)
+            try {
+                fs.writeFileSync(tmpIn, buf)
+                await runFfmpeg(['-y', '-i', tmpIn, '-c:v', 'libx264', '-preset', 'veryfast', '-c:a', 'aac', '-movflags', '+faststart', tmpOut])
+                buf = fs.readFileSync(tmpOut)
+            } finally { for (const f of [tmpIn, tmpOut]) { try { fs.unlinkSync(f) } catch {} } }
+            if (!validateMedia(buf, 'video')) throw new Error('file is not a valid video')
+        }
+        console.log(`[obito] ${name} OK (${(buf.length / 1048576).toFixed(1)} MB)`)
+        return { buf, name }
+    } catch (e) {
+        const why = String(e.message || e).replace(/\s+/g, ' ').slice(0, 90)
+        console.error(`[obito] ${name} failed: ${why}`)
+        reasons.push(`obito ${name}: ${why}`)
+        throw e
+    }
+}
+
+async function obitoRace(list, kind, reasons) {
+    try { return (await Promise.any(list.map(([n, pth, prm]) => obitoCandidate(n, pth, prm, kind, reasons)))).buf } catch { return null }
+}
+
 const nxPause = (ms) => new Promise(r => setTimeout(r, ms))
 
 async function nexrayPlay(sock, from, q, msg) {
@@ -1865,6 +1930,12 @@ async function nexrayPlay(sock, from, q, msg) {
                 buf = r2.buf
             }
         }
+    }
+    // Step 2b — fallback API (obitotechapis)
+    if (!buf) {
+        const cands = [['ytplay', '/downloader/ytplay', { q: isUrl ? q : q }], ['ytplayv2', '/downloader/ytplayv2', { q }]]
+        if (id) { const url = `https://youtu.be/${id}`; cands.push(['ytmp3', '/downloader/ytmp3', { url }], ['yta', '/downloader/yta', { url }], ['download/audio', `/download/audio/${id}`, { format: 'mp3' }]) }
+        buf = await obitoRace(cands, 'audio', reasons)
     }
     // Step 3 — SoundCloud via Nexray
     if (!buf) { try { buf = await soundcloudAudio(title && !/^https?:/.test(title) ? title : q) } catch (e) { reasons.push('soundcloud: ' + e.message) } }
@@ -1918,6 +1989,14 @@ async function nexrayVideo(sock, from, q, msg) {
                 if (r.buf) { buf = r.buf; quality = res + 'p'; break }
             }
         }
+    }
+    // Step 2b — fallback API (obitotechapis)
+    if (!buf) {
+        const vid0 = id || (url.match(NX_YT_RE) || [])[1]
+        const cands = [['video', '/downloader/video', vid0 ? { url } : { q }], ['ytmp4', '/downloader/ytmp4', { url }], ['ytv 360', '/downloader/ytv', { url, quality: '360' }]]
+        if (vid0) cands.push(['download/video 720', `/download/video/${vid0}`, { quality: '720' }], ['download/video 360', `/download/video/${vid0}`, { quality: '360' }])
+        buf = await obitoRace(cands, 'video', reasons)
+        if (buf) quality = ''
     }
     // Step 3 — last resort: yt-dlp on this host
     if (!buf) {
