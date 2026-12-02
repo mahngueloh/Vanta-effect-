@@ -525,10 +525,12 @@ async function nexrayVideoLadder(videoUrl, title, reasons = []) {
     // Round 1: three endpoints at 720p IN PARALLEL — first good file wins.
     // Round 2: same at 360p (smaller, faster). Round 3: search by title.
     const rounds = [
-        [['savetube 720', '/downloader/savetube', { url: videoUrl, quality: '720' }], ['v1/ytmp4 720', '/downloader/v1/ytmp4', { url: videoUrl, resolusi: '720' }], ['ytmp4 720', '/downloader/ytmp4', { url: videoUrl, resolusi: '720' }]],
+        // ytplayvid (search-by-title) goes FIRST and in parallel: when the URL-based endpoints
+        // return 500 (their upstream DNS/extractor fails) this one usually still works.
+        [['ytplayvid', '/downloader/ytplayvid', { q: (title && !/^https?:/.test(title)) ? title : videoUrl }], ['savetube 720', '/downloader/savetube', { url: videoUrl, quality: '720' }], ['v1/ytmp4 720', '/downloader/v1/ytmp4', { url: videoUrl, resolusi: '720' }], ['ytmp4 720', '/downloader/ytmp4', { url: videoUrl, resolusi: '720' }]],
         [['savetube 360', '/downloader/savetube', { url: videoUrl, quality: '360' }], ['v1/ytmp4 360', '/downloader/v1/ytmp4', { url: videoUrl, resolusi: '360' }], ['ytmp4 360', '/downloader/ytmp4', { url: videoUrl, resolusi: '360' }]],
     ]
-    if (title && !/^https?:/.test(title)) rounds.push([['ytplayvid', '/downloader/ytplayvid', { q: title }]])
+    rounds.push([['ytplayvid retry', '/downloader/ytplayvid', { q: (title && !/^https?:/.test(title)) ? title : videoUrl }], ['ytmp4 480', '/downloader/ytmp4', { url: videoUrl, resolusi: '480' }]])
     for (const round of rounds) {
         try { return await Promise.any(round.map(([n, pth, prm]) => one(n, pth, prm))) } catch {}
     }
@@ -1993,7 +1995,7 @@ async function downloadMedia(sock, from, cmd, q, msg) {
                     }
                 } catch (e) { (global.__ytWhy = global.__ytWhy || []).push('yt-dlp/cobalt: ' + (e.message || 'failed')) }
             }
-            if (!buf) throw new Error('Could not download this video right now' + ((global.__ytWhy || []).length ? '\n_' + [...new Set(global.__ytWhy.map(x => x.slice(0, 70)))].slice(0, 4).join('\n') + '_' : ''))
+            if (!buf) throw new Error('Could not download this video right now' + ((global.__ytWhy || []).length ? '\n_' + [...new Set(global.__ytWhy.map(x => x.slice(0, 70)))].slice(-4).join('\n') + '_' : ''))
             await sock.sendMessage(from, {
                 video:   buf,
                 mimetype: 'video/mp4',
