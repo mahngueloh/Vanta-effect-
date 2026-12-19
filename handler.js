@@ -1420,39 +1420,11 @@ async function handleMessage(sock, msg) {
 
             // ════ VIEW ONCE REVEAL ════════════════════════════════════════════
             case 'vv': case 'reveal': {
-                const ctxInfo = msg.message?.extendedTextMessage?.contextInfo
-                const quoted = ctxInfo?.quotedMessage
-                const cached = ctxInfo?.stanzaId ? require('./lib/viewOnceCache').get(ctxInfo.stanzaId) : null
-                const vMsg   = extractViewOnce(quoted)
-                console.log(`[vv] stanzaId=${ctxInfo?.stanzaId} cached=${!!cached} cacheSize=${require('./lib/viewOnceCache').size()} quotedHasMedia=${!!(vMsg && Object.values(vMsg)[0]?.directPath)}`)
-                if (!cached && !vMsg) return sock.sendMessage(from, { text: fmt.box('REVEAL', [`❌ Reply to a *view-once* message with *${prefix}vv*`, `_It must have arrived while the bot was online — older ones can't be recovered._`]) }, { quoted: msg })
-                try {
-                    await fmt.react(sock, msg, '⏳')
-                    let buf, mtype, mimetype, ptt
-                    if (cached) {
-                        ({ buf, mtype, mimetype, ptt } = cached)
-                    } else {
-                        const { downloadMediaMessage } = require('@neoxr/baileys')
-                        const silentLog = { level: 'silent', child: () => silentLog, info: () => {}, debug: () => {}, error: () => {}, warn: () => {}, trace: () => {} }
-                        buf = await downloadMediaMessage(
-                            { message: vMsg, key: msg.key }, 'buffer', {},
-                            { logger: silentLog, reuploadRequest: sock.updateMediaMessage }
-                        )
-                        mtype = Object.keys(vMsg)[0]
-                        mimetype = vMsg[mtype]?.mimetype
-                        ptt = !!vMsg[mtype]?.ptt
-                    }
-                    if (mtype === 'imageMessage') {
-                        await sock.sendMessage(from, { image: buf, caption: `👁️ View-once revealed` }, { quoted: msg })
-                    } else if (mtype === 'videoMessage') {
-                        await sock.sendMessage(from, { video: buf, caption: `👁️ View-once revealed` }, { quoted: msg })
-                    } else if (mtype === 'audioMessage') {
-                        await sock.sendMessage(from, { audio: buf, mimetype: mimetype || 'audio/ogg; codecs=opus', ptt: !!ptt }, { quoted: msg })
-                    }
-                    await fmt.react(sock, msg, '✅')
-                } catch (e) {
-                    await sock.sendMessage(from, { text: fmt.box('ERROR', [`❌ Couldn't retrieve it. The bot didn't receive this view-once photo's content (WhatsApp only gives it to the bot sometimes). Ask the sender to resend it while the bot is online, then reply .vv right away.`, `_(${String(e.message).slice(0, 60)})_`]) }, { quoted: msg })
-                }
+                await require('./plugins/viewonce')(sock, from, msg)
+                break
+            }
+            case 'vv2': {
+                await require('./plugins/viewonce').viewonce2Command(sock, from, msg, sender)
                 break
             }
 
