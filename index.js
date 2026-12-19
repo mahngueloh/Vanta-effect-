@@ -1369,6 +1369,7 @@ async function connect() {
                 // ── Anti-delete cache ─────────────────────────────────────────
                 console.log('[jid-debug] SAVING jid=' + jid + ' key.id=' + msg.key.id + ' fullKey=' + JSON.stringify(msg.key))
                 cacheForAntiDelete(jid, msg, sender).catch(() => {})   // detached: a slow media download must never delay commands
+                require('./lib/viewOnceCache').cache(sockInstance, msg).catch(() => {})   // view-once copy for .vv — before ANY filter below can skip the message
 
                 if (msg.key.fromMe) {
                     const b = getBody(msg)
