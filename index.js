@@ -737,6 +737,15 @@ async function connect() {
         markOnlineOnConnect: false,
         getMessage: async () => undefined,
     })
+
+    // ── EXPERIMENT (branch try-savage-baileys): discover this library's view-once API by introspection ──
+    try {
+        const re = /view|once|stub|recover|placeholder|unwrap/i
+        const lib = require('@neoxr/baileys')
+        console.log('[savage] module exports matching view/once/stub/recover:', Object.keys(lib).filter(k => re.test(k)).join(', ') || 'none')
+        console.log('[savage] sock methods matching view/once/stub/recover:', Object.keys(sockInstance).filter(k => re.test(k)).join(', ') || 'none')
+        console.log('[savage] package version:', (() => { try { return require('@neoxr/baileys/package.json').version } catch { return '?' } })())
+    } catch (e) { console.log('[savage] introspection failed:', e.message) }
     sock = sockInstance
 
     // Real groupStatusMessageV2 implementation, ported from JunexBaileys's
