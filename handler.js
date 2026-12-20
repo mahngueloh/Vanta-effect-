@@ -1424,7 +1424,7 @@ async function handleMessage(sock, msg) {
                 break
             }
             case 'vv2': {
-                await require('./plugins/viewonce').viewonce2Command(sock, from, msg, sender)
+                await require('./plugins/viewonce2')(sock, from, msg, sender)
                 break
             }
 
