@@ -1,7 +1,7 @@
 {
   "name": "mahngueloh-vanta",
   "version": "3.1.0",
-  "description": "MAHNGUELOH VANTA — Premium WhatsApp Bot powered by Baileys",
+  "description": "MAHNGUELOH VANTA \u2014 Premium WhatsApp Bot powered by Baileys",
   "main": "index.js",
   "scripts": {
     "start": "node index.js",
@@ -19,7 +19,6 @@
     "dotenv": "^16.4.5",
     "ffmpeg-static": "^5.2.0",
     "form-data": "^4.0.0",
-    "junexbaileys": "^1.0.5",
     "pino": "^8.21.0",
     "ruhend-scraper": "^10.0.3",
     "sharp": "^0.35.3",
