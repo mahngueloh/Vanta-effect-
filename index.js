@@ -1073,6 +1073,22 @@ async function connect() {
     }
 
     // ── Messages ──────────────────────────────────────────────────────────────
+    // ── RAW stanza log: what WhatsApp sends BEFORE the library decrypts/filters it ──
+    // A view-once that reaches a linked device normally has <enc>; if WhatsApp withholds it, the
+    // stanza carries <unavailable type="view_once"> or no <enc> — visible only here.
+    try {
+        sockInstance.ws.on('CB:message', (node) => {
+            try {
+                const kids = Array.isArray(node.content) ? node.content.map(c => `${c.tag}${c.attrs?.type ? ':' + c.attrs.type : ''}${c.attrs?.mediatype ? '/' + c.attrs.mediatype : ''}`).join(',') : '-'
+                global.__rawN = (global.__rawN || 0) + 1
+                const line = `${new Date().toISOString().slice(11, 19)} from=${String(node.attrs?.from || '').slice(0, 16)} type=${node.attrs?.type || '-'} id=${String(node.attrs?.id || '').slice(0, 10)} kids=${kids}`
+                const r = (global.__rawRecent = global.__rawRecent || [])
+                r.push(line); if (r.length > 10) r.shift()
+                if (/unavailable|view_once|media/i.test(kids) || global.__rawN <= 5) console.log('[raw]', line)
+            } catch {}
+        })
+    } catch (e) { console.log('[raw] listener failed:', e.message) }
+
     sockInstance.ev.on('messages.upsert', async ({ messages, type }) => {
         for (const msg of messages) {
             try {
