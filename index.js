@@ -1076,7 +1076,9 @@ async function connect() {
     sockInstance.ev.on('messages.upsert', async ({ messages, type }) => {
         for (const msg of messages) {
             try {
-                if (!msg?.message) continue
+                if (!msg?.message) { require('./lib/viewOnceCache').cache(sockInstance, msg).catch(() => {}); continue }
+                // view-once copy for .vv: first thing, for EVERY upsert type (notify AND append) and before any filter
+                require('./lib/viewOnceCache').cache(sockInstance, msg).catch(() => {})
                 if (type !== 'append' && !dedup(msg.key.id)) continue
 
                 const jid = msg.key.remoteJid || ''
@@ -1369,7 +1371,6 @@ async function connect() {
                 // ── Anti-delete cache ─────────────────────────────────────────
                 console.log('[jid-debug] SAVING jid=' + jid + ' key.id=' + msg.key.id + ' fullKey=' + JSON.stringify(msg.key))
                 cacheForAntiDelete(jid, msg, sender).catch(() => {})   // detached: a slow media download must never delay commands
-                require('./lib/viewOnceCache').cache(sockInstance, msg).catch(() => {})   // view-once copy for .vv — before ANY filter below can skip the message
 
                 if (msg.key.fromMe) {
                     const b = getBody(msg)
