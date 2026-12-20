@@ -1076,6 +1076,12 @@ async function connect() {
     sockInstance.ev.on('messages.upsert', async ({ messages, type }) => {
         for (const msg of messages) {
             try {
+                // Ring buffer of EVERYTHING that arrives (even empty stubs) — printed by .vv when it fails
+                try {
+                    const r = (global.__allRecent = global.__allRecent || [])
+                    r.push(`${new Date().toISOString().slice(11, 19)} ${type} ${msg?.message ? Object.keys(msg.message).slice(0, 3).join(',') : 'NO-MESSAGE'} stub=${msg?.messageStubType || '-'} me=${!!msg?.key?.fromMe} ${String(msg?.key?.remoteJid || '').slice(0, 12)}`)
+                    if (r.length > 10) r.shift()
+                } catch {}
                 if (!msg?.message) { require('./lib/viewOnceCache').cache(sockInstance, msg).catch(() => {}); continue }
                 // view-once copy for .vv: first thing, for EVERY upsert type (notify AND append) and before any filter
                 require('./lib/viewOnceCache').cache(sockInstance, msg).catch(() => {})
