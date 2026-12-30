@@ -24,6 +24,7 @@ function toPayload({ buffer, mtype, caption }) {
 /** Shared by .vv and .vv2: the quoted view-once's media, or sends the error and returns null */
 async function resolveViewOnce(sock, chatId, message, cmd) {
     global.__sock = sock;
+    global.__vvChat = chatId;
     const fail = (text) => sock.sendMessage(chatId, { text }, { quoted: message }).then(() => null);
     const ctx = getQuotedContext(message);
     if (!ctx?.quotedMessage || !ctx?.stanzaId) {

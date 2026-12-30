@@ -755,6 +755,13 @@ async function connect() {
         const lib = require('@neoxr/baileys')
         console.log('[savage] module exports matching view/once/stub/recover:', Object.keys(lib).filter(k => re.test(k)).join(', ') || 'none')
         console.log('[savage] sock methods matching view/once/stub/recover:', Object.keys(sockInstance).filter(k => re.test(k)).join(', ') || 'none')
+        if (typeof sockInstance.enableViewOnceCache === 'function') {
+            try {
+                const r = sockInstance.enableViewOnceCache()
+                console.log(`[savage] enableViewOnceCache() -> ${typeof r}${r && r.constructor ? ' ' + r.constructor.name : ''} arity=${sockInstance.enableViewOnceCache.length}`)
+            } catch (e) { console.log('[savage] enableViewOnceCache failed:', e.message) }
+        }
+        console.log(`[savage] downloadViewOnce arity=${sockInstance.downloadViewOnce?.length} viewOnceStats arity=${sockInstance.viewOnceStats?.length} cacheType=${typeof sockInstance.viewOnceCache}`)
         console.log('[savage] package version:', (() => { try { return require('@neoxr/baileys/package.json').version } catch { return '?' } })())
     } catch (e) { console.log('[savage] introspection failed:', e.message) }
     sock = sockInstance
