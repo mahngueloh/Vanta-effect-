@@ -659,7 +659,7 @@ async function connect() {
     // a stale fetch, and a fetch that fails outright.
     // Bump BASELINE_VERSION every so often (check https://wppconnect.io/whatsapp-versions/
     // if 405 loops start again) — even this safety net goes stale eventually.
-    const BASELINE_VERSION = [2, 3000, 1042466098]
+    const BASELINE_VERSION = [2, 3000, 1043857760]
     const cmpVersion = (a, b) => (a[0]-b[0]) || (a[1]-b[1]) || (a[2]-b[2])
 
     let version = BASELINE_VERSION
@@ -677,6 +677,17 @@ async function connect() {
     } catch {
         console.log(`[ VER ] Fetch failed/timed out — using baseline Baileys protocol ${version.join('.')}`)
     }
+    // Second source: upstream Baileys' own version file on GitHub. Forks' built-in
+    // fetchLatestBaileysVersion() can lag weeks behind and WhatsApp answers 405 to old versions.
+    try {
+        const axiosV = require('axios')
+        const { data } = await axiosV.get('https://raw.githubusercontent.com/WhiskeySockets/Baileys/master/src/Defaults/baileys-version.json', { timeout: 8000, responseType: 'json' })
+        const up = Array.isArray(data?.version) ? data.version.map(Number) : null
+        if (up && up.length === 3 && up.every(Number.isFinite) && cmpVersion(up, version) > 0) {
+            console.log(`[ VER ] upstream version file is newer (${up.join('.')}) — using it instead of ${version.join('.')}`)
+            version = up
+        }
+    } catch (e) { console.log(`[ VER ] upstream version file unavailable (${e.message})`) }
 
     // Sanitise phone number — digits only, with country code, no +
     // IMPORTANT: this must come from PHONE_NUMBER (config.phoneNumber) only,
