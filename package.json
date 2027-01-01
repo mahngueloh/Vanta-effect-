@@ -27,7 +27,7 @@
   },
   "overrides": {
     "sharp": "$sharp",
-    "libsignal": "^6.0.0"
+    "libsignal": "^7.1.0"
   },
   "engines": {
     "node": ">=20.0.0"
