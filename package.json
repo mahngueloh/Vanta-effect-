@@ -13,7 +13,7 @@
   "dependencies": {
     "@hapi/boom": "^10.0.1",
     "@img/sharp-wasm32": "^0.35.3",
-    "@neoxr/baileys": "8.3.10",
+    "@neoxr/baileys": "npm:@whiskeysockets/baileys@7.4.0",
     "@vreden/youtube_scraper": "1.2.0",
     "axios": "^1.6.0",
     "dotenv": "^16.4.5",
