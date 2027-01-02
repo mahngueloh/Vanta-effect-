@@ -778,21 +778,17 @@ async function connect() {
             upload: sockInstance.waUploadToServer,
             ...options,
         })
-        // Purple ring: mark the status as a "Close friends / custom audience" one
-        // (ContextInfo.statusAudienceMetadata.audienceType = CLOSE_FRIENDS, field 69) and
-        // flag it as a group status (isGroupStatus, field 66). WhatsApp draws those with a
-        // purple ring instead of green. Set GSTATUS_RING=green to turn this off.
-        if (!/^(green|off|0|false|no)$/i.test(process.env.GSTATUS_RING || '')) {
+        // Purple ring: done the way wolfsocket (WOLF BOT) does it, which mirrors WhatsApp Web:
+        //  1. the post is wrapped in groupStatusMessageV2,
+        //  2. its content carries contextInfo.isGroupStatus = true (field 66),
+        //  3. the outgoing stanza carries <meta is_group_status="true"> (added below).
+        // Set GSTATUS_RING=green to turn 2 and 3 off.
+        const ringOn = !/^(green|off|0|false|no)$/i.test(process.env.GSTATUS_RING || '')
+        if (ringOn) {
             const k = Object.keys(inner).find(x => /Message$/.test(x) && inner[x] && typeof inner[x] === 'object' && x !== 'messageContextInfo')
             if (k) {
-                inner[k].contextInfo = {
-                    ...(inner[k].contextInfo || {}),
-                    isGroupStatus: true,
-                    statusSourceType: ({ imageMessage: 'IMAGE', videoMessage: 'VIDEO', audioMessage: 'AUDIO', extendedTextMessage: 'TEXT', conversation: 'TEXT' })[k] || 'TEXT',
-                    statusAttributions: [{ type: 10 }],
-                    statusAudienceMetadata: { audienceType: 'CLOSE_FRIENDS' },
-                }
-                console.log('[gstatus] purple ring set on', k, '| proto supports audience field:', !!(proto.ContextInfo && proto.ContextInfo.StatusAudienceMetadata))
+                inner[k].contextInfo = { ...(inner[k].contextInfo || {}), isGroupStatus: true }
+                console.log('[gstatus] isGroupStatus set on', k)
             }
         }
         const messageSecret = crypto.randomBytes(32)
@@ -811,7 +807,9 @@ async function connect() {
             const ci = kk && innerOut[kk].contextInfo
             console.log('[gstatus] contextInfo after build:', kk, JSON.stringify({ g: ci?.isGroupStatus, aud: ci?.statusAudienceMetadata, attr: ci?.statusAttributions, src: ci?.statusSourceType }))
         } catch {}
-        await sockInstance.relayMessage(jid, wrapped.message, { messageId: wrapped.key.id, additionalAttributes: {} })
+        const extraNodes = ringOn ? [{ tag: 'meta', attrs: { is_group_status: 'true' } }] : []
+        await sockInstance.relayMessage(jid, wrapped.message, { messageId: wrapped.key.id, additionalAttributes: {}, additionalNodes: extraNodes })
+        console.log('[gstatus] sent', wrapped.key.id, 'meta is_group_status =', ringOn)
         return wrapped
     }
 
